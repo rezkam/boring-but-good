@@ -7,9 +7,9 @@
     "test": "python3 -B scripts/test_pplx_auth.py"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "dependencies": {
-    "@rezkam/browser-tools": "^1.1.0"
+    "@rezkam/browser-tools": "^2.1.2"
   }
 }
