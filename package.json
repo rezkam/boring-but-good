@@ -10,9 +10,9 @@
   "pi": {
     "extensions": [
       "extensions/codex-fast-mode/index.ts",
-      "extensions/codex-limits-status/index.ts",
       "extensions/goal/index.ts",
-      "extensions/openai-codex-2/index.ts"
+      "extensions/openai-codex-2/index.ts",
+      "extensions/usage-limits-status/index.ts"
     ],
     "skills": [],
     "prompts": [],

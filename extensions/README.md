@@ -23,7 +23,7 @@ to apply them. Make edits in a separate checkout, not Pi's managed copy.
 - [OpenAI Codex 2](openai-codex-2/README.md) for additional Codex logins.
 - [Codex fast mode](codex-fast-mode/README.md)
 - [Goal](goal/README.md)
-- [Codex Limits Status](codex-limits-status/README.md) — percentage used and a compact reset countdown for `openai-codex*` providers.
+- [Usage Limits Status](usage-limits-status/README.md): percentage used and a compact reset countdown for `openai-codex*` providers.
 
 ## Development
 

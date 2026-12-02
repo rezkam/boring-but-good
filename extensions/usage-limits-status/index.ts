@@ -26,7 +26,7 @@ type CodexLimits = {
 	secondary?: CodexWindow;
 };
 
-const STATUS_KEY = "codex-limits";
+const STATUS_KEY = "usage-limits";
 const REFRESH_INTERVAL_MS = 60_000;
 const AUTH_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "auth.json");
 

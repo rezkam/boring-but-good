@@ -1,4 +1,4 @@
-# Codex Limits Status extension for Pi
+# Usage Limits Status extension for Pi
 
 Displays Codex account usage in Pi's status bar:
 
@@ -12,12 +12,12 @@ Model IDs and API names do not enable it for other providers.
 ## Install
 
 Follow the [Pi package installation instructions](../README.md). Load only one
-Codex Limits Status extension at a time.
+Usage Limits Status extension at a time.
 
 For a one-session test without installing:
 
 ```bash
-pi -e ./extensions/codex-limits-status/index.ts
+pi -e ./extensions/usage-limits-status/index.ts
 ```
 
 ## Behavior

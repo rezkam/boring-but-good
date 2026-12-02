@@ -29,7 +29,7 @@ function harness(payload = {}) {
 		model: { provider: "openai-codex" },
 		ui: {
 			setStatus(key, value) {
-				assert.equal(key, "codex-limits");
+				assert.equal(key, "usage-limits");
 				status = value;
 			},
 			theme: { fg(color, text) { colors.push([color, text]); return text; } },

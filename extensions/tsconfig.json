@@ -13,7 +13,7 @@
   "include": [
     "goal/**/*.ts",
     "codex-fast-mode/**/*.ts",
-    "codex-limits-status/**/*.ts",
-    "openai-codex-2/**/*.ts"
+    "openai-codex-2/**/*.ts",
+    "usage-limits-status/**/*.ts"
   ]
 }
