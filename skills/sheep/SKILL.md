@@ -1,9 +1,9 @@
 ---
-name: ship
+name: sheep
 description: Verify a change, then deliver it by opening a pull request and watching its CI pass, or by pushing straight to main when the repository says so. Use it whenever the user says ship it, send it, open a PR, push to main, deploy, or release, or asks to get finished work delivered, even if they do not name a mode.
 ---
 
-# Ship
+# Sheep
 
 Deliver verified work. Nothing should reach the base branch or production on unverified
 evidence, so verification comes first and delivery second. The mode is a pull request unless
