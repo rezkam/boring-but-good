@@ -22,9 +22,11 @@ pi -e ./extensions/usage-limits-status/index.ts
 
 ## Behavior
 
-- Reads the existing `openai-codex` access token and account ID from Pi's
-  `auth.json` under `PI_CODING_AGENT_DIR`, or `~/.pi/agent` by default.
-  Matching provider aliases use that same account's limits.
+- Reads the access token and account ID stored for the provider of the selected
+  model from Pi's `auth.json` under `PI_CODING_AGENT_DIR`, or `~/.pi/agent` by
+  default. Each provider shows the limits of its own login, and limits read for
+  one provider are never shown for another. A provider without a stored login
+  makes no usage request and shows limits from response headers only.
 - Makes read-only requests to the Codex usage endpoint on session start,
   model selection, and agent end; also accepts provider response headers.
 - Shows **percent used**, not remaining. Usage at 75% is warning-colored;

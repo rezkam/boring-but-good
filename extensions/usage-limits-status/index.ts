@@ -31,8 +31,8 @@ const REFRESH_INTERVAL_MS = 60_000;
 const AUTH_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "auth.json");
 
 export default function (pi: ExtensionAPI) {
-	let latestLimits: CodexLimits | undefined;
-	let lastRefresh = 0;
+	// Limits belong to one login, so they are kept per provider and never shown for another.
+	const cache = new Map<string, { accountId?: string; limits?: CodexLimits; refreshedAt: number }>();
 	let refreshGeneration = 0;
 	let countdownTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -42,16 +42,16 @@ export default function (pi: ExtensionAPI) {
 		countdownTimer.unref?.();
 	}
 
-	function isCodexModel(model: unknown): boolean {
-		const candidate = model as { provider?: string } | undefined;
-		return typeof candidate?.provider === "string" && candidate.provider.startsWith("openai-codex");
+	function codexProvider(model: unknown): string | undefined {
+		const provider = (model as { provider?: unknown } | undefined)?.provider;
+		return typeof provider === "string" && provider.startsWith("openai-codex") ? provider : undefined;
 	}
 
-	function readCodexAuth(): CodexAuth | undefined {
+	function readCodexAuth(provider: string): CodexAuth | undefined {
 		try {
 			if (!existsSync(AUTH_FILE)) return undefined;
 			const auth = JSON.parse(readFileSync(AUTH_FILE, "utf8")) as Record<string, CodexAuth>;
-			return auth["openai-codex"];
+			return Object.hasOwn(auth, provider) ? auth[provider] : undefined;
 		} catch {
 			return undefined;
 		}
@@ -71,12 +71,14 @@ export default function (pi: ExtensionAPI) {
 		return ` (resets in ${duration})`;
 	}
 
-	function renderLimits(ctx: ExtensionContext, limits: CodexLimits | undefined = latestLimits) {
-		if (!isCodexModel(ctx.model)) {
+	function renderLimits(ctx: ExtensionContext) {
+		const provider = codexProvider(ctx.model);
+		if (!provider) {
 			ctx.ui.setStatus(STATUS_KEY, undefined);
 			return;
 		}
 
+		const limits = cache.get(provider)?.limits;
 		const theme = ctx.ui.theme;
 		if (!limits) {
 			ctx.ui.setStatus(STATUS_KEY, theme.fg("dim", "Codex limits …"));
@@ -116,13 +118,17 @@ export default function (pi: ExtensionAPI) {
 
 	async function refreshLimits(ctx: ExtensionContext, force = false) {
 		const generation = ++refreshGeneration;
-		if (!isCodexModel(ctx.model)) {
+		const provider = codexProvider(ctx.model);
+		if (!provider) {
 			renderLimits(ctx);
 			return;
 		}
 
-		const now = Date.now();
-		if (!force && latestLimits && now - lastRefresh < REFRESH_INTERVAL_MS) {
+		// A provider that was signed in to another account since the last read starts over.
+		const auth = readCodexAuth(provider);
+		if (auth?.accountId && cache.get(provider)?.accountId !== auth.accountId) cache.delete(provider);
+		const cached = cache.get(provider);
+		if (!force && cached?.limits && Date.now() - cached.refreshedAt < REFRESH_INTERVAL_MS) {
 			renderLimits(ctx);
 			return;
 		}
@@ -130,7 +136,6 @@ export default function (pi: ExtensionAPI) {
 		renderLimits(ctx);
 
 		try {
-			const auth = readCodexAuth();
 			if (!auth?.access || !auth.accountId) return;
 
 			const response = await fetch("https://chatgpt.com/backend-api/wham/usage", {
@@ -147,19 +152,24 @@ export default function (pi: ExtensionAPI) {
 			const payload = (await response.json()) as CodexUsagePayload;
 			if (generation !== refreshGeneration) return;
 
-			latestLimits = {
-				primary: payload.rate_limit?.primary_window ?? undefined,
-				secondary: payload.rate_limit?.secondary_window ?? undefined,
-			};
-			lastRefresh = Date.now();
-			renderLimits(ctx, latestLimits);
+			cache.set(provider, {
+				accountId: auth.accountId,
+				limits: {
+					primary: payload.rate_limit?.primary_window ?? undefined,
+					secondary: payload.rate_limit?.secondary_window ?? undefined,
+				},
+				refreshedAt: Date.now(),
+			});
+			renderLimits(ctx);
 		} catch {
 			// Keep the previous status; transient auth/network failures should not be noisy.
 		}
 	}
 
 	function updateFromHeaders(ctx: ExtensionContext, headers: Record<string, string | string[] | undefined>) {
-		if (!isCodexModel(ctx.model)) return;
+		const provider = codexProvider(ctx.model);
+		if (!provider) return;
+		const cached = cache.get(provider);
 		const header = (name: string): string | undefined => {
 			const value = headers[name] ?? headers[name.toLowerCase()];
 			return Array.isArray(value) ? value[0] : value;
@@ -173,7 +183,7 @@ export default function (pi: ExtensionAPI) {
 		if (!Number.isFinite(primaryUsed) && !Number.isFinite(secondaryUsed)) return;
 
 		const updateWindow = (slot: "primary" | "secondary", used: number): CodexWindow | undefined => {
-			const previous = latestLimits?.[slot];
+			const previous = cached?.limits?.[slot];
 			if (!Number.isFinite(used)) return previous;
 			const minutes = numericHeader(`x-codex-${slot}-window-minutes`);
 			const resetAfter = numericHeader(`x-codex-${slot}-reset-after-seconds`);
@@ -185,12 +195,15 @@ export default function (pi: ExtensionAPI) {
 					? minutes * 60 : previous?.limit_window_seconds,
 			};
 		};
-		latestLimits = {
-			primary: updateWindow("primary", primaryUsed),
-			secondary: updateWindow("secondary", secondaryUsed),
-		};
-		lastRefresh = Date.now();
-		renderLimits(ctx, latestLimits);
+		cache.set(provider, {
+			accountId: readCodexAuth(provider)?.accountId,
+			limits: {
+				primary: updateWindow("primary", primaryUsed),
+				secondary: updateWindow("secondary", secondaryUsed),
+			},
+			refreshedAt: Date.now(),
+		});
+		renderLimits(ctx);
 	}
 
 	pi.on("session_start", async (_event, ctx) => {

@@ -7,6 +7,7 @@ import { join } from "node:path";
 const authDir = mkdtempSync(join(tmpdir(), "codex-status-test-"));
 writeFileSync(join(authDir, "auth.json"), JSON.stringify({
 	"openai-codex": { access: "test-token", accountId: "test-account" },
+	"openai-codex-2": { access: "second-token", accountId: "second-account" },
 }));
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = authDir;
@@ -214,11 +215,56 @@ test("keeps dual window labels with their own reset countdowns", async (t) => {
 	assert.equal(app.status, "Codex used 5h 20% (resets in 10m) · 7d 69% (resets in 1d0h0m)");
 });
 
-test("shows usage only for providers starting with openai-codex", async () => {
-	for (const provider of ["openai-codex", "openai-codex-team", "openai-codex/custom"]) {
-		const app = harness({ rate_limit: { primary_window: { used_percent: 69 } } });
+test("each Codex provider shows the limits of its own stored login", async () => {
+	const app = harness();
+	const requests = [];
+	const used = { "test-account": 69, "second-account": 12 };
+	globalThis.fetch = async (_url, { headers }) => {
+		requests.push([headers.Authorization, headers["ChatGPT-Account-Id"]]);
+		return { ok: true, json: async () => ({ rate_limit: { primary_window: { used_percent: used[headers["ChatGPT-Account-Id"]] } } }) };
+	};
+	await app.emit("session_start");
+	assert.equal(app.status, "Codex used 69%");
+	app.ctx.model = { provider: "openai-codex-2" };
+	await app.emit("model_select");
+	assert.equal(app.status, "Codex used 12%");
+	assert.deepEqual(requests, [["Bearer test-token", "test-account"], ["Bearer second-token", "second-account"]]);
+});
+
+test("limits of one Codex login are never shown for another", async () => {
+	const app = harness({ rate_limit: { primary_window: { used_percent: 69 } } });
+	await app.emit("session_start");
+	assert.equal(app.status, "Codex used 69%");
+	globalThis.fetch = async () => { throw new Error("offline"); };
+	app.ctx.model = { provider: "openai-codex-2" };
+	await app.emit("model_select");
+	assert.equal(app.status, "Codex limits …");
+	await app.emit("after_provider_response", { headers: { "x-codex-primary-used-percent": "12" } });
+	assert.equal(app.status, "Codex used 12%");
+	app.ctx.model = { provider: "openai-codex" };
+	await app.emit("model_select");
+	assert.equal(app.status, "Codex used 69%");
+});
+
+test("limits learned from response headers survive a failed usage request", async () => {
+	const app = harness();
+	globalThis.fetch = async () => { throw new Error("offline"); };
+	await app.emit("session_start");
+	await app.emit("after_provider_response", { headers: { "x-codex-primary-used-percent": "12" } });
+	await app.emit("agent_end");
+	assert.equal(app.status, "Codex used 12%");
+});
+
+test("a Codex provider without a stored login makes no request and reads response headers", async () => {
+	for (const provider of ["openai-codex-team", "openai-codex/custom"]) {
+		const app = harness();
+		let requests = 0;
+		globalThis.fetch = async () => { requests += 1; return { ok: false }; };
 		app.ctx.model = { provider, id: "custom-model", api: "openai-responses" };
 		await app.emit("model_select");
+		assert.equal(app.status, "Codex limits …", provider);
+		assert.equal(requests, 0, provider);
+		await app.emit("after_provider_response", { headers: { "x-codex-primary-used-percent": "69" } });
 		assert.equal(app.status, "Codex used 69%", provider);
 	}
 });
