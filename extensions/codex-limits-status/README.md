@@ -11,16 +11,8 @@ Model IDs and API names do not enable it for other providers.
 
 ## Install
 
-From this repository checkout:
-
-```bash
-mkdir -p ~/.pi/agent/extensions
-ln -s "$PWD/extensions/codex-limits-status" ~/.pi/agent/extensions/codex-limits-status
-```
-
-If an older standalone `codex-limits-status.ts` is installed in that directory,
-remove or move it before linking the directory so the extension is not loaded twice.
-Run `/reload` in an existing Pi session.
+Follow the [Pi package installation instructions](../README.md). Load only one
+Codex Limits Status extension at a time.
 
 For a one-session test without installing:
 

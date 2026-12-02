@@ -2,7 +2,23 @@
 
 Pi extensions live here as harness resources, separately from workflow skills under `skills/`.
 
-Each extension directory contains its entry point, supporting modules, tests, and installation instructions. Install an extension by following its own README:
+## Install with Pi
+
+From this repository checkout, with Pi 1.7.0 or later:
+
+```bash
+pi install "git:$(git remote get-url origin)"
+```
+
+This Git package loads the four extensions below, not the repository's skills.
+Move any manual copies or symlinks for these extensions out of Pi's extension
+paths so each extension loads only once. Run `/reload` in an open Pi session.
+
+The unpinned package tracks the repository's default branch. On an online
+interactive launch, Pi announces available updates. Run `pi update --extensions`
+to apply them. Make edits in a separate checkout, not Pi's managed copy.
+
+## Extensions
 
 - [OpenAI Codex 2](openai-codex-2/README.md) for additional Codex logins.
 - [Codex fast mode](codex-fast-mode/README.md)

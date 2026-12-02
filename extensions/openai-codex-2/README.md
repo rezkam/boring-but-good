@@ -6,14 +6,8 @@ Pi's built-in Codex provider is unchanged.
 
 ## Install
 
-From this repository checkout:
-
-```bash
-mkdir -p ~/.pi/agent/extensions
-ln -s "$PWD/extensions/openai-codex-2" ~/.pi/agent/extensions/openai-codex-2
-```
-
-Run `/reload` in Pi. Load only one copy of the extension at a time.
+Follow the [Pi package installation instructions](../README.md). Load only one
+copy of the extension at a time.
 
 ## Use
 

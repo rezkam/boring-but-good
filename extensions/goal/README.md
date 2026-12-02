@@ -8,15 +8,8 @@ Requires Pi 1.4.0 or newer for the `session_compact_failed` lifecycle event.
 
 ## Install
 
-Link the entry point into Pi's personal extensions directory:
-
-```bash
-mkdir -p ~/.pi/agent/extensions
-ln -s /absolute/path/to/boring-but-good/extensions/goal/index.ts ~/.pi/agent/extensions/goal.ts
-```
-
-If `goal.ts` already exists, inspect it and replace its link rather than loading
-two goal extensions. Run `/reload` in Pi after installation.
+Follow the [Pi package installation instructions](../README.md). Load only one
+Goal extension at a time.
 
 ## Usage
 

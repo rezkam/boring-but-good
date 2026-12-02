@@ -58,7 +58,6 @@ OLD_PATHS=(
     "browser-tools"
     ".changeset"
     ".github/workflows/release.yml"
-    "package.json"
     "package-lock.json"
 )
 MISSING_REMOVALS=""
@@ -72,6 +71,20 @@ if [ -z "$MISSING_REMOVALS" ]; then
     pass "Old root workspace, release infrastructure, and Browser Tools tree are absent"
 else
     fail "Extracted root paths should be absent" "$(printf '%b' "$MISSING_REMOVALS")"
+fi
+
+if node - "${REPO_DIR}/package.json" <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+if (!fs.existsSync(file)) process.exit(0);
+const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+const metadata = new Set(['name', 'private', 'version', 'peerDependencies', 'pi']);
+if (!manifest.private || !manifest.pi || Object.keys(manifest).some(key => !metadata.has(key))) process.exit(1);
+NODE
+then
+    pass "Root package is not a Browser Tools workspace or build"
+else
+    fail "Root package should contain only Pi package metadata"
 fi
 
 header "Results: Browser Tools package consumers"

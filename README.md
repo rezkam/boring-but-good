@@ -26,7 +26,7 @@ Skills that give coding agents the ability to interact with real engineering sys
 | [**tdd**](skills/tdd/) | Write a failing test first, prove it detects the behavior, then make it pass. |
 | [**verify**](skills/verify/) | Establish that a change or the whole codebase works by formal proof and reproducible executable verification, and gate release with PASS, FAIL or BLOCKED. |
 
-Pi extensions live separately under [`extensions/`](extensions/). This keeps executable harness integrations independent from the skills that document their workflows.
+[Install the Pi extensions as a Git package](extensions/). Pi checks for package updates on startup. The package does not install the repository's skills.
 
 [**Browser Tools**](https://github.com/rezkam/browser-tools) is an external companion for managed Chrome automation. Install its package with `npm install @rezkam/browser-tools`, or install its skill from the standalone repository with `npx skills add rezkam/browser-tools`.
 

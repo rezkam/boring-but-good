@@ -22,12 +22,8 @@ including any service tier configured elsewhere.
 
 ## Install
 
-```bash
-mkdir -p ~/.pi/agent/extensions
-ln -s /absolute/path/to/boring-but-good/extensions/codex-fast-mode/index.ts ~/.pi/agent/extensions/codex-fast-mode.ts
-```
-
-Run `/reload` in Pi. Load only one fast-mode extension at a time.
+Follow the [Pi package installation instructions](../README.md). Load only one
+fast-mode extension at a time.
 
 ## Tests
 

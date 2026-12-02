@@ -1,0 +1,21 @@
+{
+  "name": "boring-but-good",
+  "private": true,
+  "version": "1.0.0",
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "extensions/codex-fast-mode/index.ts",
+      "extensions/codex-limits-status/index.ts",
+      "extensions/goal/index.ts",
+      "extensions/openai-codex-2/index.ts"
+    ],
+    "skills": [],
+    "prompts": [],
+    "themes": []
+  }
+}
