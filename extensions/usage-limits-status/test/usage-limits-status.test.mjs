@@ -12,6 +12,7 @@ writeFileSync(join(authDir, "auth.json"), JSON.stringify({
 	"openai-codex-2": { access: "second-token", accountId: "second-account" },
 	"openai-codex-3": { access: tokenFor("third@example.invalid"), accountId: "third-account" },
 	"openai-codex-unsafe": { access: tokenFor("unsafe@example.invalid\u001b[2J"), accountId: "unsafe-account" },
+	"anthropic": { type: "oauth", access: "anthropic-token", refresh: "fixture-refresh", expires: 4102444800000 },
 }));
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = authDir;
@@ -26,7 +27,8 @@ afterEach(async () => {
 });
 after(() => { rmSync(authDir, { recursive: true, force: true }); });
 
-function harness(payload = {}) {
+// Tests never read Claude Code's real login: the reader is always replaced.
+function harness(payload = {}, claudeCodeToken = undefined) {
 	const handlers = new Map();
 	let status;
 	const colors = [];
@@ -41,7 +43,7 @@ function harness(payload = {}) {
 		},
 	};
 	globalThis.fetch = async () => ({ ok: true, json: async () => payload });
-	extension({ on(name, handler) { handlers.set(name, handler); } });
+	extension({ on(name, handler) { handlers.set(name, handler); } }, async () => claudeCodeToken);
 	shutdowns.push(() => handlers.get("session_shutdown")?.({}, ctx));
 	return {
 		ctx, colors,
@@ -299,7 +301,7 @@ test("a Codex provider without a stored login makes no request and reads respons
 
 test("does not fetch or show usage for other providers even with Codex model IDs or APIs", async () => {
 	for (const model of [
-		{ provider: "anthropic" },
+		{ provider: "deepseek" },
 		{ provider: "openai", id: "gpt-codex", api: "openai-codex-responses" },
 		{ provider: "custom-codex", id: "codex" },
 		{ provider: "proxy-openai-codex", api: "openai-codex-responses" },
@@ -340,8 +342,85 @@ test("shows Claude usage from response headers for the built-in provider and the
 		await app.emit("agent_end");
 		await app.emit("model_select");
 		assert.equal(app.status, "Claude used 5h 93% (resets in 1h0m) · 7d 69% (resets in 1d0h0m)", provider);
-		assert.equal(requests, 0, provider);
+		// The stored login allows the one request at selection. The bridge has no login in this fixture.
+		assert.equal(requests, provider === "anthropic" ? 1 : 0, provider);
 	}
+});
+
+test("asks for Claude usage once, when a Claude model is first selected", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: 1800000000000 });
+	const usage = {
+		five_hour: { utilization: 20, resets_at: new Date(Date.now() + 3600000).toISOString() },
+		seven_day: { utilization: "69.4", resets_at: new Date(Date.now() + 86400000).toISOString() },
+	};
+	for (const [provider, token] of [["claude-bridge", "claude-code-token"], ["anthropic", "anthropic-token"]]) {
+		const app = harness({}, "claude-code-token");
+		const requests = [];
+		globalThis.fetch = async (url, { headers }) => {
+			requests.push([url, headers.Authorization]);
+			return { ok: true, json: async () => usage };
+		};
+		app.ctx.model = { provider };
+		await app.emit("session_start");
+		assert.equal(app.status, "Claude used 5h 20% (resets in 1h0m) · 7d 69% (resets in 1d0h0m)", provider);
+		await app.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-5h-utilization": "0.25" } });
+		assert.equal(app.status, "Claude used 5h 25% (resets in 1h0m) · 7d 69% (resets in 1d0h0m)", provider);
+		await app.emit("agent_end");
+		await app.emit("model_select");
+		await app.emit("session_start");
+		assert.deepEqual(requests, [["https://api.anthropic.com/api/oauth/usage", `Bearer ${token}`]], provider);
+	}
+});
+
+test("makes no Claude usage request without a login or once a response has reported usage", async () => {
+	const signedOut = harness();
+	let requests = 0;
+	globalThis.fetch = async () => { requests += 1; return { ok: false }; };
+	signedOut.ctx.model = { provider: "claude-bridge" };
+	await signedOut.emit("session_start");
+	assert.equal(signedOut.status, undefined);
+
+	const app = harness({}, "claude-code-token");
+	globalThis.fetch = async () => { requests += 1; return { ok: false }; };
+	await app.emit("session_start");
+	app.ctx.model = { provider: "claude-bridge" };
+	await app.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-7d-utilization": "0.4" } });
+	await app.emit("model_select");
+	assert.equal(app.status, "Claude used 40%");
+	assert.equal(requests, 1, "only the Codex request of the first session start");
+});
+
+test("does not repeat a Claude usage request that failed", async () => {
+	for (const answer of [async () => ({ ok: false }), async () => { throw new Error("offline"); }]) {
+		const app = harness({}, "claude-code-token");
+		let requests = 0;
+		globalThis.fetch = async () => { requests += 1; return answer(); };
+		app.ctx.model = { provider: "claude-bridge" };
+		await app.emit("session_start");
+		await app.emit("model_select");
+		await app.emit("agent_end");
+		await app.emit("model_select");
+		assert.equal(app.status, undefined);
+		assert.equal(requests, 1);
+	}
+});
+
+test("a late Claude usage response cannot restore the status after switching providers", async () => {
+	const app = harness({}, "claude-code-token");
+	let resolveFetch;
+	globalThis.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
+	app.ctx.model = { provider: "claude-bridge" };
+	const pendingStart = app.emit("session_start");
+	await new Promise(resolve => setImmediate(resolve));
+	const otherContext = { ...app.ctx, model: { provider: "deepseek" } };
+	await app.emit("model_select", {}, otherContext);
+	assert.equal(app.status, undefined);
+	resolveFetch({ ok: true, json: async () => ({ seven_day: { utilization: 40 } }) });
+	await pendingStart;
+	assert.equal(app.status, undefined);
+	// The answer still belongs to that provider and shows when it is selected again.
+	await app.emit("model_select");
+	assert.equal(app.status, "Claude used 40%");
 });
 
 test("Claude and Codex limits stay with their own provider", async () => {
@@ -372,7 +451,7 @@ test("a late Codex usage response cannot restore the status after switching prov
 	let resolveFetch;
 	globalThis.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
 	const pendingStart = app.emit("session_start");
-	const otherContext = { ...app.ctx, model: { provider: "anthropic" } };
+	const otherContext = { ...app.ctx, model: { provider: "deepseek" } };
 	await app.emit("model_select", {}, otherContext);
 	assert.equal(app.status, undefined);
 	resolveFetch({ ok: true, json: async () => ({ rate_limit: { primary_window: { used_percent: 69 } } }) });

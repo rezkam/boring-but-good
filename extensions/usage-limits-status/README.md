@@ -47,9 +47,18 @@ Claude:
 
 - Reads the plan usage that arrives with each response in the
   `anthropic-ratelimit-unified-*` headers, for the five-hour and seven-day
-  windows. It reads no login and makes no request of its own.
-- Nothing is shown for a Claude model until its first response of the session,
-  and nothing at all for an API key login, which reports no plan usage.
+  windows. This is what keeps the status current.
+- Makes one read-only request to the Claude usage endpoint the first time a
+  Claude model is selected, so the status does not stay empty until the first
+  response. The request is made once per provider and is not repeated, not
+  even after a failure. It is skipped when a response has already reported
+  usage.
+- For that request, the built-in `anthropic` provider uses the subscription
+  login in Pi's `auth.json`. `claude-bridge` uses Claude Code's own login, read
+  from the macOS keychain or from `.credentials.json` under `CLAUDE_CONFIG_DIR`
+  (`~/.claude` by default). An expired login is not renewed: the request is
+  skipped and the first response fills the status in.
+- Nothing is shown for an API key login, which reports no plan usage.
 
 Both:
 

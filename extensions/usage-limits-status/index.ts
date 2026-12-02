@@ -1,11 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { join, resolve } from "node:path";
 
-type CodexAuth = {
+type StoredLogin = {
+	type?: string;
 	access?: string;
 	accountId?: string;
+	expires?: number;
 };
 
 type UsageWindow = {
@@ -26,15 +30,59 @@ type Limits = {
 	secondary?: UsageWindow;
 };
 
+type ClaudeUsageWindow = { utilization?: unknown; resets_at?: unknown } | null;
+
+type ClaudeUsagePayload = {
+	five_hour?: ClaudeUsageWindow;
+	seven_day?: ClaudeUsageWindow;
+};
+
 const STATUS_KEY = "usage-limits";
 // The bridge reports Claude Code's plan usage under the header names of the built-in provider.
 const CLAUDE_PROVIDERS = new Set(["anthropic", "claude-bridge"]);
 const REFRESH_INTERVAL_MS = 60_000;
+const CLAUDE_USAGE_TIMEOUT_MS = 10_000;
 const AUTH_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "auth.json");
 
-export default function (pi: ExtensionAPI) {
+// The bridge runs on Claude Code's own login, which Pi does not hold. Claude Code keeps it in the
+// macOS keychain, or in a file under its config directory. It is read here, never refreshed or written.
+export async function readClaudeCodeToken(): Promise<string | undefined> {
+	const configDir = process.env.CLAUDE_CONFIG_DIR;
+	const accessToken = (stored: string | undefined): string | undefined => {
+		try {
+			const login = JSON.parse(stored ?? "")?.claudeAiOauth;
+			// An expired token is left for Claude Code to renew on its next request.
+			return typeof login?.accessToken === "string" && login.accessToken && Number(login.expiresAt) > Date.now()
+				? login.accessToken : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	if (process.platform === "darwin") {
+		// A custom config directory has its own keychain item, named after a hash of its path.
+		const suffix = configDir ? `-${createHash("sha256").update(resolve(configDir)).digest("hex").slice(0, 8)}` : "";
+		const item = await new Promise<string | undefined>((done) => {
+			execFile(
+				"/usr/bin/security",
+				["find-generic-password", "-w", "-s", `Claude Code-credentials${suffix}`, "-a", userInfo().username],
+				{ timeout: 5000 },
+				(error, stdout) => done(error ? undefined : stdout),
+			);
+		});
+		const token = accessToken(item);
+		if (token) return token;
+	}
+	try {
+		return accessToken(readFileSync(join(configDir ?? join(homedir(), ".claude"), ".credentials.json"), "utf8"));
+	} catch {
+		return undefined;
+	}
+}
+
+export default function (pi: ExtensionAPI, claudeCodeToken: () => Promise<string | undefined> = readClaudeCodeToken) {
 	// Limits belong to one login, so they are kept per provider and never shown for another.
 	const cache = new Map<string, { accountId?: string; limits?: Limits; refreshedAt: number }>();
+	const claudeAsked = new Set<string>();
 	let refreshGeneration = 0;
 	let countdownTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -52,10 +100,10 @@ export default function (pi: ExtensionAPI) {
 		return CLAUDE_PROVIDERS.has(provider) ? { provider, label: "Claude" } : undefined;
 	}
 
-	function readCodexAuth(provider: string): CodexAuth | undefined {
+	function readStoredLogin(provider: string): StoredLogin | undefined {
 		try {
 			if (!existsSync(AUTH_FILE)) return undefined;
-			const auth = JSON.parse(readFileSync(AUTH_FILE, "utf8")) as Record<string, CodexAuth>;
+			const auth = JSON.parse(readFileSync(AUTH_FILE, "utf8")) as Record<string, StoredLogin>;
 			return Object.hasOwn(auth, provider) ? auth[provider] : undefined;
 		} catch {
 			return undefined;
@@ -63,7 +111,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// Pi stores no profile for a login, so the address is read from the access token's own claims.
-	function accountEmail(auth: CodexAuth | undefined): string | undefined {
+	function accountEmail(auth: StoredLogin | undefined): string | undefined {
 		try {
 			const payload = JSON.parse(Buffer.from(auth!.access!.split(".")[1], "base64url").toString("utf8"));
 			const email = payload?.["https://api.openai.com/profile"]?.email;
@@ -99,9 +147,9 @@ export default function (pi: ExtensionAPI) {
 		const limits = cache.get(provider)?.limits;
 		const theme = ctx.ui.theme;
 		const separator = ` ${theme.fg("dim", "·")} `;
-		const email = label === "Codex" ? accountEmail(readCodexAuth(provider)) : undefined;
+		const email = label === "Codex" ? accountEmail(readStoredLogin(provider)) : undefined;
 		const account = email ? `${theme.fg("dim", email)}${separator}` : "";
-		// Codex limits are being requested. Claude limits only arrive with a response, so nothing is pending.
+		// Codex limits are requested again and again. Claude limits may never be known, so there is no placeholder.
 		const unknown = label === "Codex" ? `${account}${theme.fg("dim", "Codex limits …")}` : undefined;
 		if (!limits) {
 			ctx.ui.setStatus(STATUS_KEY, unknown);
@@ -137,17 +185,64 @@ export default function (pi: ExtensionAPI) {
 		);
 	}
 
-	async function refreshLimits(ctx: ExtensionContext, force = false) {
+	// Claude usage arrives with every response, so it is asked for only once: when a Claude model is
+	// first selected and no response has reported it yet.
+	async function requestClaudeUsage(ctx: ExtensionContext, provider: string, generation: number) {
+		if (claudeAsked.has(provider) || cache.get(provider)?.limits) return;
+		claudeAsked.add(provider);
+		try {
+			const login = provider === "anthropic" ? readStoredLogin(provider) : undefined;
+			const token = provider === "anthropic"
+				? (login?.type === "oauth" && Number(login.expires) > Date.now() ? login.access : undefined)
+				: await claudeCodeToken();
+			if (!token) return;
+
+			const response = await fetch("https://api.anthropic.com/api/oauth/usage", {
+				headers: {
+					Authorization: `Bearer ${token}`,
+					Accept: "application/json",
+					"anthropic-beta": "oauth-2025-04-20",
+					"User-Agent": "pi-coding-agent",
+				},
+				// Selecting a model never waits long for this.
+				signal: AbortSignal.any([AbortSignal.timeout(CLAUDE_USAGE_TIMEOUT_MS), ...(ctx.signal ? [ctx.signal] : [])]),
+			});
+			if (!response.ok) return;
+
+			const payload = (await response.json()) as ClaudeUsagePayload;
+			// Usage a response reported in the meantime is newer than this answer.
+			if (cache.get(provider)?.limits) return;
+			const window = (entry: ClaudeUsageWindow | undefined, seconds: number): UsageWindow | undefined => {
+				const raw = entry?.utilization;
+				// A percentage, sent as a number or as text.
+				const used = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
+				if (!Number.isFinite(used)) return undefined;
+				const reset = typeof entry?.resets_at === "string" ? Date.parse(entry.resets_at) / 1000 : NaN;
+				return { used_percent: used, reset_at: Number.isFinite(reset) ? reset : undefined, limit_window_seconds: seconds };
+			};
+			cache.set(provider, {
+				limits: { primary: window(payload.five_hour, 18000), secondary: window(payload.seven_day, 604800) },
+				refreshedAt: Date.now(),
+			});
+			// The answer is kept for its provider even when another model was selected in the meantime.
+			if (generation === refreshGeneration) renderLimits(ctx);
+		} catch {
+			// The first response fills the status in instead.
+		}
+	}
+
+	async function refreshLimits(ctx: ExtensionContext, force = false, selected = false) {
 		const generation = ++refreshGeneration;
 		const active = subscription(ctx.model);
 		if (active?.label !== "Codex") {
 			renderLimits(ctx);
+			if (active && selected) await requestClaudeUsage(ctx, active.provider, generation);
 			return;
 		}
 		const { provider } = active;
 
 		// A provider that was signed in to another account since the last read starts over.
-		const auth = readCodexAuth(provider);
+		const auth = readStoredLogin(provider);
 		if (auth?.accountId && cache.get(provider)?.accountId !== auth.accountId) cache.delete(provider);
 		const cached = cache.get(provider);
 		if (!force && cached?.limits && Date.now() - cached.refreshedAt < REFRESH_INTERVAL_MS) {
@@ -244,7 +339,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		};
 		cache.set(provider, {
-			accountId: readCodexAuth(provider)?.accountId,
+			accountId: readStoredLogin(provider)?.accountId,
 			limits: {
 				primary: updateWindow("primary", primaryUsed),
 				secondary: updateWindow("secondary", secondaryUsed),
@@ -256,12 +351,12 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		startCountdown(ctx);
-		await refreshLimits(ctx, true);
+		await refreshLimits(ctx, true, true);
 	});
 
 	pi.on("model_select", async (_event, ctx) => {
 		startCountdown(ctx);
-		await refreshLimits(ctx, true);
+		await refreshLimits(ctx, true, true);
 	});
 
 	pi.on("session_shutdown", () => {
