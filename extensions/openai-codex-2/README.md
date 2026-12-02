@@ -18,6 +18,8 @@ copy of the extension at a time.
 
 Pi stores each login under its own provider ID. Each added provider checks its
 own login and credential use against the built-in provider and the other slot.
+Two logins are the same account when they share a workspace and a user, so two
+people in one Team, Business, or Enterprise workspace can each take a slot.
 The built-in login does not perform that check.
 
 Both added accounts use Pi's bundled Codex model catalog plus newer entries from

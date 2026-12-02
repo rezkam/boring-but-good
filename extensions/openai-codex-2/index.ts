@@ -7,6 +7,18 @@ import { getAgentDir, readStoredCredential, type ExtensionAPI } from "@earendil-
 const CODEX = "openai-codex";
 const SLOTS = [2, 3].map((number) => ({ id: `${CODEX}-${number}`, label: `OpenAI Codex ${number}` }));
 
+// The account ID names a workspace that several people can share. The user ID names the person.
+function userId(credential: OAuthCredential) {
+  try {
+    const payload = JSON.parse(Buffer.from(credential.access.split(".")[1], "base64url").toString("utf8"));
+    const claims = payload?.["https://api.openai.com/auth"];
+    const id = claims?.chatgpt_user_id ?? claims?.user_id;
+    return typeof id === "string" && id ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default function (pi: Pick<ExtensionAPI, "registerProvider">) {
   const codex = builtinProviders().find((provider) => provider.id === CODEX);
   const oauth = codex?.auth.oauth;
@@ -53,11 +65,14 @@ export default function (pi: Pick<ExtensionAPI, "registerProvider">) {
     const otherIds = [CODEX, ...SLOTS.map(({ id }) => id)].filter((id) => id !== slot.id);
     function requireDifferentAccount(credential: OAuthCredential) {
       if (typeof credential.accountId !== "string" || !credential.accountId) return;
+      const user = userId(credential);
       for (const id of otherIds) {
         const other = readStoredCredential(id);
-        if (other?.type === "oauth" && other.accountId === credential.accountId) {
-          throw new Error(`Use a different ChatGPT account for ${slot.label}.`);
-        }
+        if (other?.type !== "oauth" || other.accountId !== credential.accountId) continue;
+        const otherUser = userId(other);
+        // Without both user IDs there is no proof of two people, so a shared workspace counts as one login.
+        if (user && otherUser && user !== otherUser) continue;
+        throw new Error(`Use a different ChatGPT account for ${slot.label}.`);
       }
     }
 

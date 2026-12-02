@@ -34,6 +34,9 @@ const credential = (accountId: string, expires = 4_102_444_800_000): OAuthCreden
   type: "oauth", accountId, access: "fixture-access", refresh: "fixture-refresh", expires,
 });
 
+const token = (claims: Record<string, string>) =>
+  `fixture.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": claims })).toString("base64url")}.fixture`;
+
 test("registers only additional accounts and leaves built-in auth unchanged", async (t) => {
   const { dir, providers } = load(t);
   assert.deepEqual(providers.map(({ id, name }) => [id, name]), [
@@ -48,6 +51,22 @@ test("registers only additional accounts and leaves built-in auth unchanged", as
   assert.equal((await runtime.getAuth(BUILTIN))?.auth.apiKey, primary.access);
   assert.equal(providers[0].auth.oauth?.isSubscription, true);
   await assert.rejects(() => providers[0].auth.oauth!.toAuth(primary), /^Error: Use a different ChatGPT account for OpenAI Codex 2\.$/);
+});
+
+test("two people in one workspace are different accounts, one person is not", async (t) => {
+  const { dir, providers } = load(t);
+  const member = (user: string) => ({
+    ...credential("fixture-workspace"),
+    access: token({ chatgpt_account_id: "fixture-workspace", chatgpt_user_id: user }),
+  });
+  writeFileSync(join(dir, "auth.json"), JSON.stringify({ [BUILTIN]: member("fixture-user-a") }));
+  const oauth = providers[0].auth.oauth!;
+  const colleague = member("fixture-user-b");
+  assert.deepEqual(await oauth.toAuth(colleague), { apiKey: colleague.access });
+  const sameAccount = /^Error: Use a different ChatGPT account for OpenAI Codex 2\.$/;
+  await assert.rejects(() => oauth.toAuth(member("fixture-user-a")), sameAccount);
+  // A token that names no user gives no proof of a second person.
+  await assert.rejects(() => oauth.toAuth(credential("fixture-workspace")), sameAccount);
 });
 
 test("catalog tracks Pi's cache without copying routing overrides", (t) => {
@@ -73,8 +92,7 @@ test("OAuth refresh receives Pi's timeout signal and leaves other credentials al
   writeFileSync(join(dir, "auth.json"), JSON.stringify({ [BUILTIN]: primary, [SECOND]: credential("fixture-secondary", 0) }));
   const runtime = await ModelRuntime.create({ modelsPath: null });
   runtime.registerNativeProvider(providers[0]);
-  const payload = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture-secondary" } })).toString("base64url");
-  const refreshed = `fixture.${payload}.fixture`;
+  const refreshed = token({ chatgpt_account_id: "fixture-secondary" });
   const fetch = t.mock.method(globalThis, "fetch", async (_url: URL, init?: RequestInit) => {
     assert(init?.signal instanceof AbortSignal);
     return Response.json({ access_token: refreshed, refresh_token: "fixture-refreshed", expires_in: 3600 });
