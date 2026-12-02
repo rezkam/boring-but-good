@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { OAuthCredential, Provider } from "@earendil-works/pi-ai";
-import { ModelRuntime, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import extension from "./index.ts";
 
 const BUILTIN = "openai-codex";
@@ -21,28 +21,21 @@ function load(t: TestContext) {
     rmSync(dir, { recursive: true });
   });
   const providers: Provider[] = [];
-  const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
   extension({
     registerProvider(provider) {
       assert(typeof provider !== "string");
       providers.push(provider);
     },
-    on(event: string, handler: (event: never, ctx: ExtensionContext) => unknown) {
-      handlers.set(event, handler as (event: unknown, ctx: ExtensionContext) => unknown);
-      return () => {};
-    },
   });
-  return { dir, providers, handlers };
+  return { dir, providers };
 }
 
 const credential = (accountId: string, expires = 4_102_444_800_000): OAuthCredential => ({
   type: "oauth", accountId, access: "fixture-access", refresh: "fixture-refresh", expires,
 });
 
-const token = (auth: Record<string, string>, profile: Record<string, string> = {}) => {
-  const payload = { "https://api.openai.com/auth": auth, "https://api.openai.com/profile": profile };
-  return `fixture.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.fixture`;
-};
+const token = (claims: Record<string, string>) =>
+  `fixture.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": claims })).toString("base64url")}.fixture`;
 
 test("registers only additional accounts and leaves built-in auth unchanged", async (t) => {
   const { dir, providers } = load(t);
@@ -74,35 +67,6 @@ test("two people in one workspace are different accounts, one person is not", as
   await assert.rejects(() => oauth.toAuth(member("fixture-user-a")), sameAccount);
   // A token that names no user gives no proof of a second person.
   await assert.rejects(() => oauth.toAuth(credential("fixture-workspace")), sameAccount);
-});
-
-test("status bar names the account of the active slot only", async (t) => {
-  const { dir, handlers } = load(t);
-  const signedIn = (account: string, email: string) => ({
-    ...credential(account),
-    access: token({ chatgpt_account_id: account }, { email }),
-  });
-  writeFileSync(join(dir, "auth.json"), JSON.stringify({
-    [BUILTIN]: signedIn("fixture-primary", "primary@example.invalid"),
-    [SECOND]: signedIn("fixture-secondary", "secondary@example.invalid"),
-    [THIRD]: signedIn("fixture-tertiary", "tertiary@example.invalid\u001b[2J"),
-  }));
-  const shown = async (event: string, provider: string | undefined) => {
-    const statuses: [string, string | undefined][] = [];
-    const ctx = {
-      model: provider && { provider },
-      ui: { theme: { fg: (_color: string, text: string) => text }, setStatus: (key: string, text?: string) => statuses.push([key, text]) },
-    } as unknown as ExtensionContext;
-    await handlers.get(event)!({}, ctx);
-    return statuses;
-  };
-  for (const event of ["session_start", "model_select", "agent_start"]) {
-    assert.deepEqual(await shown(event, SECOND), [["codex-account", "secondary@example.invalid"]]);
-  }
-  assert.deepEqual(await shown("model_select", BUILTIN), [["codex-account", undefined]]);
-  assert.deepEqual(await shown("model_select", undefined), [["codex-account", undefined]]);
-  // Terminal control characters never reach the status bar.
-  assert.deepEqual(await shown("model_select", THIRD), [["codex-account", undefined]]);
 });
 
 test("catalog tracks Pi's cache without copying routing overrides", (t) => {

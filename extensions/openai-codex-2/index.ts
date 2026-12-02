@@ -2,41 +2,24 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isModelType, type ModelsStoreEntry, type OAuthCredential } from "@earendil-works/pi-ai";
 import { builtinProviders, getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
-import { getAgentDir, readStoredCredential, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, readStoredCredential, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const CODEX = "openai-codex";
 const SLOTS = [2, 3].map((number) => ({ id: `${CODEX}-${number}`, label: `OpenAI Codex ${number}` }));
 
-const STATUS_KEY = "codex-account";
-
-// Pi stores no profile for a login, so who is signed in is read from the access token's own claims.
-function claims(credential: OAuthCredential, group: "auth" | "profile"): Record<string, unknown> {
+// The account ID names a workspace that several people can share. The user ID names the person.
+function userId(credential: OAuthCredential) {
   try {
     const payload = JSON.parse(Buffer.from(credential.access.split(".")[1], "base64url").toString("utf8"));
-    const value = payload?.[`https://api.openai.com/${group}`];
-    return value && typeof value === "object" ? value : {};
+    const claims = payload?.["https://api.openai.com/auth"];
+    const id = claims?.chatgpt_user_id ?? claims?.user_id;
+    return typeof id === "string" && id ? id : undefined;
   } catch {
-    return {};
+    return undefined;
   }
 }
 
-// The account ID names a workspace that several people can share. The user ID names the person.
-function userId(credential: OAuthCredential) {
-  const { chatgpt_user_id, user_id } = claims(credential, "auth");
-  const id = chatgpt_user_id ?? user_id;
-  return typeof id === "string" && id ? id : undefined;
-}
-
-function showAccount(ctx: ExtensionContext) {
-  const slot = SLOTS.find(({ id }) => id === ctx.model?.provider);
-  const credential = slot && readStoredCredential(slot.id);
-  const email = credential?.type === "oauth" ? claims(credential, "profile").email : undefined;
-  // The address is drawn on the terminal as is, so one carrying control characters is not shown.
-  const safe = typeof email === "string" && /^[^\s\p{Cc}]+@[^\s\p{Cc}]+$/u.test(email) ? email : undefined;
-  ctx.ui.setStatus(STATUS_KEY, safe && ctx.ui.theme.fg("dim", safe));
-}
-
-export default function (pi: Pick<ExtensionAPI, "registerProvider" | "on">) {
+export default function (pi: Pick<ExtensionAPI, "registerProvider">) {
   const codex = builtinProviders().find((provider) => provider.id === CODEX);
   const oauth = codex?.auth.oauth;
   const baseUrl = codex?.baseUrl;
@@ -123,9 +106,4 @@ export default function (pi: Pick<ExtensionAPI, "registerProvider" | "on">) {
       },
     });
   }
-
-  // A login can change the account without any event, so the status is also read again before each run.
-  pi.on("session_start", (_event, ctx) => showAccount(ctx));
-  pi.on("model_select", (_event, ctx) => showAccount(ctx));
-  pi.on("agent_start", (_event, ctx) => showAccount(ctx));
 }

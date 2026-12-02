@@ -1,9 +1,9 @@
 # Usage Limits Status extension for Pi
 
-Displays Codex account usage in Pi's status bar:
+Displays the account and usage of the selected Codex login in Pi's status bar:
 
 ```text
-Codex used 69% (resets in 2d3h10m)
+user@example.com · Codex used 69% (resets in 2d3h10m)
 ```
 
 Only models whose **provider starts with `openai-codex`** show this status.
@@ -27,6 +27,10 @@ pi -e ./extensions/usage-limits-status/index.ts
   default. Each provider shows the limits of its own login, and limits read for
   one provider are never shown for another. A provider without a stored login
   makes no usage request and shows limits from response headers only.
+- Shows the email address of the login in use before its limits, for the
+  built-in Codex account and for every added one. The address is read from the
+  stored access token and is not saved anywhere else. A login whose token names
+  no address shows limits alone.
 - Makes read-only requests to the Codex usage endpoint on session start,
   model selection, and agent end; also accepts provider response headers.
 - Shows **percent used**, not remaining. Usage at 75% is warning-colored;

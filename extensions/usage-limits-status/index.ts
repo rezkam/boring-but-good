@@ -57,6 +57,18 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	// Pi stores no profile for a login, so the address is read from the access token's own claims.
+	function accountEmail(auth: CodexAuth | undefined): string | undefined {
+		try {
+			const payload = JSON.parse(Buffer.from(auth!.access!.split(".")[1], "base64url").toString("utf8"));
+			const email = payload?.["https://api.openai.com/profile"]?.email;
+			// It is drawn on the terminal as is, so an address carrying control characters is not shown.
+			return typeof email === "string" && /^[^\s\p{Cc}]+@[^\s\p{Cc}]+$/u.test(email) ? email : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	function usedPercent(window: CodexWindow | undefined): number | undefined {
 		if (typeof window?.used_percent !== "number" || !Number.isFinite(window.used_percent)) return undefined;
 		return Math.round(Math.max(0, Math.min(100, window.used_percent)));
@@ -80,8 +92,11 @@ export default function (pi: ExtensionAPI) {
 
 		const limits = cache.get(provider)?.limits;
 		const theme = ctx.ui.theme;
+		const separator = ` ${theme.fg("dim", "·")} `;
+		const email = accountEmail(readCodexAuth(provider));
+		const account = email ? `${theme.fg("dim", email)}${separator}` : "";
 		if (!limits) {
-			ctx.ui.setStatus(STATUS_KEY, theme.fg("dim", "Codex limits …"));
+			ctx.ui.setStatus(STATUS_KEY, `${account}${theme.fg("dim", "Codex limits …")}`);
 			return;
 		}
 
@@ -110,9 +125,9 @@ export default function (pi: ExtensionAPI) {
 		});
 		ctx.ui.setStatus(
 			STATUS_KEY,
-			windows.length > 0
-				? `${theme.fg("dim", "Codex used")} ${windows.join(` ${theme.fg("dim", "·")} `)}`
-				: theme.fg("dim", "Codex limits …"),
+			account + (windows.length > 0
+				? `${theme.fg("dim", "Codex used")} ${windows.join(separator)}`
+				: theme.fg("dim", "Codex limits …")),
 		);
 	}
 

@@ -16,9 +16,8 @@ copy of the extension at a time.
    to avoid a local listener. Browser login uses Pi's standard OAuth callback.
 3. Run `/model` and select a model under the corresponding account.
 
-While a model from an added account is selected, the status bar shows the email
-address of that account. It is read from the stored login and is not saved
-anywhere else.
+The [Usage Limits Status](../usage-limits-status/README.md) extension shows the
+email address and usage limits of whichever Codex account is selected.
 
 Pi stores each login under its own provider ID. Each added provider checks its
 own login and credential use against the built-in provider and the other slot.

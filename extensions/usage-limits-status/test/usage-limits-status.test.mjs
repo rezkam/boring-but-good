@@ -5,9 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const authDir = mkdtempSync(join(tmpdir(), "codex-status-test-"));
+const tokenFor = (email) =>
+	`fixture.${Buffer.from(JSON.stringify({ "https://api.openai.com/profile": { email } })).toString("base64url")}.fixture`;
 writeFileSync(join(authDir, "auth.json"), JSON.stringify({
 	"openai-codex": { access: "test-token", accountId: "test-account" },
 	"openai-codex-2": { access: "second-token", accountId: "second-account" },
+	"openai-codex-3": { access: tokenFor("third@example.invalid"), accountId: "third-account" },
+	"openai-codex-unsafe": { access: tokenFor("unsafe@example.invalid\u001b[2J"), accountId: "unsafe-account" },
 }));
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = authDir;
@@ -243,6 +247,30 @@ test("limits of one Codex login are never shown for another", async () => {
 	assert.equal(app.status, "Codex used 12%");
 	app.ctx.model = { provider: "openai-codex" };
 	await app.emit("model_select");
+	assert.equal(app.status, "Codex used 69%");
+});
+
+test("names the account of the Codex login in use before its limits", async () => {
+	const app = harness({ rate_limit: { primary_window: { used_percent: 69 } } });
+	app.ctx.model = { provider: "openai-codex-3" };
+	const succeed = globalThis.fetch;
+	globalThis.fetch = async () => { throw new Error("offline"); };
+	await app.emit("session_start");
+	assert.equal(app.status, "third@example.invalid · Codex limits …");
+	globalThis.fetch = succeed;
+	await app.emit("model_select");
+	assert.equal(app.status, "third@example.invalid · Codex used 69%");
+	assert.ok(app.colors.some(([color, text]) => color === "dim" && text === "third@example.invalid"));
+	// A login whose token names no address shows limits alone.
+	app.ctx.model = { provider: "openai-codex" };
+	await app.emit("model_select");
+	assert.equal(app.status, "Codex used 69%");
+});
+
+test("an address carrying terminal control characters is not shown", async () => {
+	const app = harness({ rate_limit: { primary_window: { used_percent: 69 } } });
+	app.ctx.model = { provider: "openai-codex-unsafe" };
+	await app.emit("session_start");
 	assert.equal(app.status, "Codex used 69%");
 });
 
