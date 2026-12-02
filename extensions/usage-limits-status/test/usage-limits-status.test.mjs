@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,7 @@ writeFileSync(join(authDir, "auth.json"), JSON.stringify({
 }));
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = authDir;
-const { default: extension } = await import("../index.ts");
+const { default: extension, readClaudeCodeToken } = await import("../index.ts");
 if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 const originalFetch = globalThis.fetch;
@@ -464,4 +464,89 @@ test("keeps the loading status on a transient network failure", async () => {
 	globalThis.fetch = async () => { throw new Error("offline"); };
 	await app.emit("session_start");
 	assert.equal(app.status, "Codex limits …");
+});
+
+// The reader itself, pointed at a temporary directory. On macOS a custom config directory has its own
+// keychain item, which does not exist for these, so the real login is never read.
+async function withEnv(changes, run) {
+	const saved = Object.fromEntries(Object.keys(changes).map(name => [name, process.env[name]]));
+	const apply = (values) => {
+		for (const [name, value] of Object.entries(values)) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	apply(changes);
+	try { await run(); } finally { apply(saved); }
+}
+
+test("reads Claude Code's login from the credentials file of its config directory", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "claude-config-test-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const store = (content) => writeFileSync(join(dir, ".credentials.json"), content);
+	const login = (claudeAiOauth) => JSON.stringify({ claudeAiOauth });
+	await withEnv({ CLAUDE_CONFIG_DIR: dir }, async () => {
+		assert.equal(await readClaudeCodeToken(), undefined, "no file");
+		store(login({ accessToken: "fixture-claude-token", refreshToken: "fixture-refresh", expiresAt: Date.now() + 60000 }));
+		assert.equal(await readClaudeCodeToken(), "fixture-claude-token");
+		store(login({ accessToken: "fixture-claude-token", expiresAt: Date.now() - 1 }));
+		assert.equal(await readClaudeCodeToken(), undefined, "expired");
+		store(login({ accessToken: "", expiresAt: Date.now() + 60000 }));
+		assert.equal(await readClaudeCodeToken(), undefined, "empty token");
+		store("{ not json");
+		assert.equal(await readClaudeCodeToken(), undefined, "unreadable file");
+		store(JSON.stringify({ mcpOAuth: {} }));
+		assert.equal(await readClaudeCodeToken(), undefined, "no Claude login in the file");
+	});
+});
+
+// Without a custom config directory macOS would read the real keychain login, so this runs elsewhere.
+test("reads Claude Code's login from ~/.claude when no config directory is set", { skip: process.platform === "darwin" }, async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "claude-home-test-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	mkdirSync(join(home, ".claude"));
+	writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify({
+		claudeAiOauth: { accessToken: "fixture-home-token", expiresAt: Date.now() + 60000 },
+	}));
+	await withEnv({ CLAUDE_CONFIG_DIR: undefined, HOME: home }, async () => {
+		assert.equal(await readClaudeCodeToken(), "fixture-home-token");
+	});
+});
+
+// The macOS path with the keychain command replaced, so it runs on every platform and reads no keychain.
+test("on macOS reads the keychain, naming the login keychain when the default search misses it", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "claude-config-test-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const stored = (accessToken) => JSON.stringify({ claudeAiOauth: { accessToken, expiresAt: Date.now() + 60000 } });
+	const inLoginKeychain = (args) => args.at(-1).endsWith("login.keychain-db");
+	let calls = [];
+	const reader = (answer) => readClaudeCodeToken({ platform: "darwin", security: async (args) => { calls.push(args); return answer(args); } });
+
+	await withEnv({ CLAUDE_CONFIG_DIR: dir }, async () => {
+		// A session without a desktop, such as SSH, can search the system keychain alone.
+		assert.equal(await reader((args) => inLoginKeychain(args) ? stored("fixture-keychain-token") : undefined), "fixture-keychain-token");
+		assert.equal(calls.length, 2);
+		assert.equal(inLoginKeychain(calls[0]), false);
+		assert.match(calls[0][calls[0].indexOf("-s") + 1], /^Claude Code-credentials-[0-9a-f]{8}$/);
+
+		calls = [];
+		assert.equal(await reader(() => stored("fixture-keychain-token")), "fixture-keychain-token");
+		assert.equal(calls.length, 1, "the default search was enough");
+
+		// A locked keychain answers nothing, and Claude Code then keeps the login in the file.
+		writeFileSync(join(dir, ".credentials.json"), stored("fixture-file-token"));
+		assert.equal(await reader(() => undefined), "fixture-file-token");
+	});
+
+	calls = [];
+	await withEnv({ CLAUDE_CONFIG_DIR: undefined }, async () => {
+		await reader(() => stored("fixture-keychain-token"));
+		assert.equal(calls[0][calls[0].indexOf("-s") + 1], "Claude Code-credentials");
+	});
+
+	calls = [];
+	await withEnv({ CLAUDE_CONFIG_DIR: dir }, async () => {
+		assert.equal(await readClaudeCodeToken({ platform: "linux", security: async (args) => { calls.push(args); return stored("no"); } }), "fixture-file-token");
+		assert.equal(calls.length, 0, "no keychain outside macOS");
+	});
 });

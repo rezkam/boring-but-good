@@ -55,9 +55,15 @@ Claude:
   usage.
 - For that request, the built-in `anthropic` provider uses the subscription
   login in Pi's `auth.json`. `claude-bridge` uses Claude Code's own login, read
-  from the macOS keychain or from `.credentials.json` under `CLAUDE_CONFIG_DIR`
-  (`~/.claude` by default). An expired login is not renewed: the request is
-  skipped and the first response fills the status in.
+  from where Claude Code keeps it:
+  - **Linux and Windows:** `.credentials.json` under `CLAUDE_CONFIG_DIR`
+    (`~/.claude` by default).
+  - **macOS:** the keychain. A session without a desktop, such as SSH, can miss
+    the login keychain in its default search, so that keychain is also named.
+    When the keychain is locked, Claude Code keeps the login in the same
+    `.credentials.json` file, which is read next.
+- An expired login is not renewed: the request is skipped and the first
+  response fills the status in.
 - Nothing is shown for an API key login, which reports no plan usage.
 
 Both:
@@ -87,4 +93,6 @@ npm --prefix extensions run validate
 ```
 
 Tests use fixture credentials, mocked usage responses, and a controlled clock;
-no live account or network connection is required.
+no live account or network connection is required. The macOS keychain path is
+tested with the keychain command replaced, so it runs on Linux too and reads no
+real keychain.

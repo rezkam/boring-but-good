@@ -42,11 +42,26 @@ const STATUS_KEY = "usage-limits";
 const CLAUDE_PROVIDERS = new Set(["anthropic", "claude-bridge"]);
 const REFRESH_INTERVAL_MS = 60_000;
 const CLAUDE_USAGE_TIMEOUT_MS = 10_000;
+const KEYCHAIN_TIMEOUT_MS = 3_000;
 const AUTH_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "auth.json");
+
+type ClaudeLoginSource = {
+	platform?: NodeJS.Platform;
+	// Answers with the keychain command's output, or nothing when it fails.
+	security?: (args: string[]) => Promise<string | undefined>;
+};
+
+function runSecurity(args: string[]): Promise<string | undefined> {
+	return new Promise((done) => {
+		execFile("/usr/bin/security", args, { timeout: KEYCHAIN_TIMEOUT_MS }, (error, stdout) => done(error ? undefined : stdout));
+	});
+}
 
 // The bridge runs on Claude Code's own login, which Pi does not hold. Claude Code keeps it in the
 // macOS keychain, or in a file under its config directory. It is read here, never refreshed or written.
-export async function readClaudeCodeToken(): Promise<string | undefined> {
+export async function readClaudeCodeToken(
+	{ platform = process.platform, security = runSecurity }: ClaudeLoginSource = {},
+): Promise<string | undefined> {
 	const configDir = process.env.CLAUDE_CONFIG_DIR;
 	const accessToken = (stored: string | undefined): string | undefined => {
 		try {
@@ -58,20 +73,18 @@ export async function readClaudeCodeToken(): Promise<string | undefined> {
 			return undefined;
 		}
 	};
-	if (process.platform === "darwin") {
+	if (platform === "darwin") {
 		// A custom config directory has its own keychain item, named after a hash of its path.
 		const suffix = configDir ? `-${createHash("sha256").update(resolve(configDir)).digest("hex").slice(0, 8)}` : "";
-		const item = await new Promise<string | undefined>((done) => {
-			execFile(
-				"/usr/bin/security",
-				["find-generic-password", "-w", "-s", `Claude Code-credentials${suffix}`, "-a", userInfo().username],
-				{ timeout: 5000 },
-				(error, stdout) => done(error ? undefined : stdout),
-			);
-		});
-		const token = accessToken(item);
-		if (token) return token;
+		const find = ["find-generic-password", "-w", "-s", `Claude Code-credentials${suffix}`, "-a", userInfo().username];
+		// A session without a desktop, such as SSH, can search the system keychain alone, so the
+		// login keychain is named when the default search finds nothing.
+		for (const keychain of [[], [join(homedir(), "Library", "Keychains", "login.keychain-db")]]) {
+			const token = accessToken(await security([...find, ...keychain]));
+			if (token) return token;
+		}
 	}
+	// Also where Claude Code keeps the login on macOS when the keychain is locked.
 	try {
 		return accessToken(readFileSync(join(configDir ?? join(homedir(), ".claude"), ".credentials.json"), "utf8"));
 	} catch {
@@ -79,7 +92,7 @@ export async function readClaudeCodeToken(): Promise<string | undefined> {
 	}
 }
 
-export default function (pi: ExtensionAPI, claudeCodeToken: () => Promise<string | undefined> = readClaudeCodeToken) {
+export default function (pi: ExtensionAPI, claudeCodeToken: () => Promise<string | undefined> = () => readClaudeCodeToken()) {
 	// Limits belong to one login, so they are kept per provider and never shown for another.
 	const cache = new Map<string, { accountId?: string; limits?: Limits; refreshedAt: number }>();
 	const claudeAsked = new Set<string>();
