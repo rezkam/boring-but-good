@@ -318,6 +318,55 @@ test("does not fetch or show usage for other providers even with Codex model IDs
 	}
 });
 
+test("shows Claude usage from response headers for the built-in provider and the bridge", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: 1800000000000 });
+	for (const provider of ["anthropic", "claude-bridge"]) {
+		const app = harness();
+		let requests = 0;
+		globalThis.fetch = async () => { requests += 1; return { ok: false }; };
+		app.ctx.model = { provider };
+		await app.emit("session_start");
+		assert.equal(app.status, undefined, provider);
+		await app.emit("after_provider_response", { headers: {
+			"anthropic-ratelimit-unified-5h-utilization": "0.2",
+			"anthropic-ratelimit-unified-5h-reset": String(Date.now() / 1000 + 3600),
+			"anthropic-ratelimit-unified-7d-utilization": "0.69",
+			"anthropic-ratelimit-unified-7d-reset": new Date(Date.now() + 86400000).toISOString(),
+		} });
+		assert.equal(app.status, "Claude used 5h 20% (resets in 1h0m) · 7d 69% (resets in 1d0h0m)", provider);
+		await app.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-5h-utilization": "0.93" } });
+		assert.equal(app.status, "Claude used 5h 93% (resets in 1h0m) · 7d 69% (resets in 1d0h0m)", provider);
+		assert.ok(app.colors.some(([color, text]) => color === "error" && text === "93%"), provider);
+		await app.emit("agent_end");
+		await app.emit("model_select");
+		assert.equal(app.status, "Claude used 5h 93% (resets in 1h0m) · 7d 69% (resets in 1d0h0m)", provider);
+		assert.equal(requests, 0, provider);
+	}
+});
+
+test("Claude and Codex limits stay with their own provider", async () => {
+	const app = harness({ rate_limit: { primary_window: { used_percent: 69 } } });
+	await app.emit("session_start");
+	app.ctx.model = { provider: "claude-bridge" };
+	await app.emit("model_select");
+	assert.equal(app.status, undefined);
+	await app.emit("after_provider_response", { headers: { "x-codex-primary-used-percent": "50" } });
+	assert.equal(app.status, undefined);
+	await app.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-7d-utilization": "0.4" } });
+	assert.equal(app.status, "Claude used 40%");
+	app.ctx.model = { provider: "openai-codex" };
+	await app.emit("model_select");
+	await app.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-7d-utilization": "0.9" } });
+	assert.equal(app.status, "Codex used 69%");
+	app.ctx.model = { provider: "claude-bridge" };
+	await app.emit("model_select");
+	assert.equal(app.status, "Claude used 40%");
+	app.ctx.model = { provider: "custom-anthropic", api: "anthropic-messages" };
+	await app.emit("model_select");
+	await app.emit("after_provider_response", { headers: { "anthropic-ratelimit-unified-7d-utilization": "0.9" } });
+	assert.equal(app.status, undefined);
+});
+
 test("a late Codex usage response cannot restore the status after switching providers", async () => {
 	const app = harness();
 	let resolveFetch;

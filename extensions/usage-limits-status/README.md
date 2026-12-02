@@ -1,12 +1,19 @@
 # Usage Limits Status extension for Pi
 
-Displays the account and usage of the selected Codex login in Pi's status bar:
+Displays the subscription usage of the selected model in Pi's status bar, for
+Codex and Claude logins:
 
 ```text
 user@example.com · Codex used 69% (resets in 2d3h10m)
+Claude used 5h 20% (resets in 1h0m) · 7d 69% (resets in 2d3h10m)
 ```
 
-Only models whose **provider starts with `openai-codex`** show this status.
+The provider of the selected model decides what is shown:
+
+- **Codex:** any provider whose ID starts with `openai-codex`.
+- **Claude:** the built-in `anthropic` provider and the `claude-bridge` provider
+  of [pi-claude-bridge](https://github.com/elidickinson/pi-claude-bridge).
+
 Model IDs and API names do not enable it for other providers.
 
 ## Install
@@ -22,6 +29,8 @@ pi -e ./extensions/usage-limits-status/index.ts
 
 ## Behavior
 
+Codex:
+
 - Reads the access token and account ID stored for the provider of the selected
   model from Pi's `auth.json` under `PI_CODING_AGENT_DIR`, or `~/.pi/agent` by
   default. Each provider shows the limits of its own login, and limits read for
@@ -33,6 +42,17 @@ pi -e ./extensions/usage-limits-status/index.ts
   no address shows limits alone.
 - Makes read-only requests to the Codex usage endpoint on session start,
   model selection, and agent end; also accepts provider response headers.
+
+Claude:
+
+- Reads the plan usage that arrives with each response in the
+  `anthropic-ratelimit-unified-*` headers, for the five-hour and seven-day
+  windows. It reads no login and makes no request of its own.
+- Nothing is shown for a Claude model until its first response of the session,
+  and nothing at all for an API key login, which reports no plan usage.
+
+Both:
+
 - Shows **percent used**, not remaining. Usage at 75% is warning-colored;
   usage at 90% is error-colored.
 - Supports weekly-only accounts without a missing five-hour placeholder.

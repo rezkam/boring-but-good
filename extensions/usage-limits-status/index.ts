@@ -8,7 +8,7 @@ type CodexAuth = {
 	accountId?: string;
 };
 
-type CodexWindow = {
+type UsageWindow = {
 	used_percent?: number;
 	limit_window_seconds?: number;
 	reset_at?: number;
@@ -16,23 +16,25 @@ type CodexWindow = {
 
 type CodexUsagePayload = {
 	rate_limit?: {
-		primary_window?: CodexWindow | null;
-		secondary_window?: CodexWindow | null;
+		primary_window?: UsageWindow | null;
+		secondary_window?: UsageWindow | null;
 	};
 };
 
-type CodexLimits = {
-	primary?: CodexWindow;
-	secondary?: CodexWindow;
+type Limits = {
+	primary?: UsageWindow;
+	secondary?: UsageWindow;
 };
 
 const STATUS_KEY = "usage-limits";
+// The bridge reports Claude Code's plan usage under the header names of the built-in provider.
+const CLAUDE_PROVIDERS = new Set(["anthropic", "claude-bridge"]);
 const REFRESH_INTERVAL_MS = 60_000;
 const AUTH_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "auth.json");
 
 export default function (pi: ExtensionAPI) {
 	// Limits belong to one login, so they are kept per provider and never shown for another.
-	const cache = new Map<string, { accountId?: string; limits?: CodexLimits; refreshedAt: number }>();
+	const cache = new Map<string, { accountId?: string; limits?: Limits; refreshedAt: number }>();
 	let refreshGeneration = 0;
 	let countdownTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -42,9 +44,12 @@ export default function (pi: ExtensionAPI) {
 		countdownTimer.unref?.();
 	}
 
-	function codexProvider(model: unknown): string | undefined {
+	// Only the provider decides. A model ID or API name borrowed by another provider enables nothing.
+	function subscription(model: unknown): { provider: string; label: "Codex" | "Claude" } | undefined {
 		const provider = (model as { provider?: unknown } | undefined)?.provider;
-		return typeof provider === "string" && provider.startsWith("openai-codex") ? provider : undefined;
+		if (typeof provider !== "string") return undefined;
+		if (provider.startsWith("openai-codex")) return { provider, label: "Codex" };
+		return CLAUDE_PROVIDERS.has(provider) ? { provider, label: "Claude" } : undefined;
 	}
 
 	function readCodexAuth(provider: string): CodexAuth | undefined {
@@ -69,7 +74,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function usedPercent(window: CodexWindow | undefined): number | undefined {
+	function usedPercent(window: UsageWindow | undefined): number | undefined {
 		if (typeof window?.used_percent !== "number" || !Number.isFinite(window.used_percent)) return undefined;
 		return Math.round(Math.max(0, Math.min(100, window.used_percent)));
 	}
@@ -84,19 +89,22 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function renderLimits(ctx: ExtensionContext) {
-		const provider = codexProvider(ctx.model);
-		if (!provider) {
+		const active = subscription(ctx.model);
+		if (!active) {
 			ctx.ui.setStatus(STATUS_KEY, undefined);
 			return;
 		}
 
+		const { provider, label } = active;
 		const limits = cache.get(provider)?.limits;
 		const theme = ctx.ui.theme;
 		const separator = ` ${theme.fg("dim", "·")} `;
-		const email = accountEmail(readCodexAuth(provider));
+		const email = label === "Codex" ? accountEmail(readCodexAuth(provider)) : undefined;
 		const account = email ? `${theme.fg("dim", email)}${separator}` : "";
+		// Codex limits are being requested. Claude limits only arrive with a response, so nothing is pending.
+		const unknown = label === "Codex" ? `${account}${theme.fg("dim", "Codex limits …")}` : undefined;
 		if (!limits) {
-			ctx.ui.setStatus(STATUS_KEY, `${account}${theme.fg("dim", "Codex limits …")}`);
+			ctx.ui.setStatus(STATUS_KEY, unknown);
 			return;
 		}
 
@@ -125,19 +133,18 @@ export default function (pi: ExtensionAPI) {
 		});
 		ctx.ui.setStatus(
 			STATUS_KEY,
-			account + (windows.length > 0
-				? `${theme.fg("dim", "Codex used")} ${windows.join(separator)}`
-				: theme.fg("dim", "Codex limits …")),
+			windows.length > 0 ? `${account}${theme.fg("dim", `${label} used`)} ${windows.join(separator)}` : unknown,
 		);
 	}
 
 	async function refreshLimits(ctx: ExtensionContext, force = false) {
 		const generation = ++refreshGeneration;
-		const provider = codexProvider(ctx.model);
-		if (!provider) {
+		const active = subscription(ctx.model);
+		if (active?.label !== "Codex") {
 			renderLimits(ctx);
 			return;
 		}
+		const { provider } = active;
 
 		// A provider that was signed in to another account since the last read starts over.
 		const auth = readCodexAuth(provider);
@@ -182,8 +189,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function updateFromHeaders(ctx: ExtensionContext, headers: Record<string, string | string[] | undefined>) {
-		const provider = codexProvider(ctx.model);
-		if (!provider) return;
+		const active = subscription(ctx.model);
+		if (!active) return;
+		const { provider } = active;
 		const cached = cache.get(provider);
 		const header = (name: string): string | undefined => {
 			const value = headers[name] ?? headers[name.toLowerCase()];
@@ -193,11 +201,36 @@ export default function (pi: ExtensionAPI) {
 			const value = header(name);
 			return value?.trim() ? Number(value) : NaN;
 		};
+		if (active.label === "Claude") {
+			const prefix = "anthropic-ratelimit-unified";
+			const resetAt = (name: string): number => {
+				const seconds = numericHeader(name);
+				return Number.isFinite(seconds) ? seconds : Date.parse(header(name) ?? "") / 1000;
+			};
+			const claudeWindow = (slot: "primary" | "secondary", name: string, seconds: number): UsageWindow | undefined => {
+				const previous = cached?.limits?.[slot];
+				// A fraction from 0 to 1.
+				const utilization = numericHeader(`${prefix}-${name}-utilization`);
+				if (!Number.isFinite(utilization)) return previous;
+				const reset = resetAt(`${prefix}-${name}-reset`);
+				return {
+					used_percent: utilization * 100,
+					reset_at: Number.isFinite(reset) && reset > 0 ? reset : previous?.reset_at,
+					limit_window_seconds: seconds,
+				};
+			};
+			const limits = { primary: claudeWindow("primary", "5h", 18000), secondary: claudeWindow("secondary", "7d", 604800) };
+			if (limits.primary === cached?.limits?.primary && limits.secondary === cached?.limits?.secondary) return;
+			cache.set(provider, { limits, refreshedAt: Date.now() });
+			renderLimits(ctx);
+			return;
+		}
+
 		const primaryUsed = numericHeader("x-codex-primary-used-percent");
 		const secondaryUsed = numericHeader("x-codex-secondary-used-percent");
 		if (!Number.isFinite(primaryUsed) && !Number.isFinite(secondaryUsed)) return;
 
-		const updateWindow = (slot: "primary" | "secondary", used: number): CodexWindow | undefined => {
+		const updateWindow = (slot: "primary" | "secondary", used: number): UsageWindow | undefined => {
 			const previous = cached?.limits?.[slot];
 			if (!Number.isFinite(used)) return previous;
 			const minutes = numericHeader(`x-codex-${slot}-window-minutes`);
