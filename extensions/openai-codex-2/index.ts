@@ -1,0 +1,94 @@
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { isModelType, type ModelsStoreEntry, type OAuthCredential } from "@earendil-works/pi-ai";
+import { builtinProviders, getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
+import { getAgentDir, readStoredCredential, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const CODEX = "openai-codex";
+const SLOTS = [2, 3].map((number) => ({ id: `${CODEX}-${number}`, label: `OpenAI Codex ${number}` }));
+
+export default function (pi: Pick<ExtensionAPI, "registerProvider">) {
+  const codex = builtinProviders().find((provider) => provider.id === CODEX);
+  const oauth = codex?.auth.oauth;
+  const baseUrl = codex?.baseUrl;
+  if (!codex || !oauth || !baseUrl) throw new Error("Pi's built-in Codex provider is unavailable");
+
+  const bundledModels = codex.getModels();
+  const bundledAt = getBuiltinModelDataGeneratedAt() ?? 0;
+  const cachePath = join(getAgentDir(), "models-store.json");
+  let cacheRevision: string | undefined;
+  let models = bundledModels;
+
+  // Reuse Pi's catalog cache without making requests or applying another provider's models.json.
+  function getModels() {
+    try {
+      const stat = statSync(cachePath, { bigint: true, throwIfNoEntry: false });
+      if (!stat) {
+        cacheRevision = undefined;
+        models = bundledModels;
+        return models;
+      }
+      const revision = `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      if (revision !== cacheRevision) {
+        const cache = JSON.parse(readFileSync(cachePath, "utf8").replace(/^\uFEFF/, "")) as Record<string, ModelsStoreEntry>;
+        const entry = cache?.[CODEX];
+        const merged = new Map(bundledModels.map((model) => [model.id, model]));
+        if (typeof entry?.lastModified === "number" && entry.lastModified > bundledAt && Array.isArray(entry.models)) {
+          for (const model of entry.models) {
+            if (model && model.provider === CODEX && model.api === "openai-codex-responses" && isModelType(model, "chat")) {
+              merged.set(model.id, model);
+            }
+          }
+        }
+        models = [...merged.values()];
+        cacheRevision = revision;
+      }
+    } catch {
+      // Pi may be rewriting the cache. Keep the last readable catalog and retry next time.
+    }
+    return models;
+  }
+
+  for (const slot of SLOTS) {
+    const otherIds = [CODEX, ...SLOTS.map(({ id }) => id)].filter((id) => id !== slot.id);
+    function requireDifferentAccount(credential: OAuthCredential) {
+      if (typeof credential.accountId !== "string" || !credential.accountId) return;
+      for (const id of otherIds) {
+        const other = readStoredCredential(id);
+        if (other?.type === "oauth" && other.accountId === credential.accountId) {
+          throw new Error(`Use a different ChatGPT account for ${slot.label}.`);
+        }
+      }
+    }
+
+    pi.registerProvider({
+      ...codex,
+      id: slot.id,
+      name: slot.label,
+      getModels: () => getModels().map((model) => ({
+        ...model,
+        provider: slot.id,
+        name: `${model.name} (${slot.label})`,
+        // Catalog entries supply capabilities, not a destination for this slot's credentials.
+        baseUrl,
+        headers: undefined,
+      })),
+      getAllModels: undefined,
+      auth: {
+        oauth: {
+          ...oauth,
+          name: slot.label,
+          async login(interaction, options) {
+            const credential = await oauth.login(interaction, options);
+            requireDifferentAccount(credential);
+            return credential;
+          },
+          async toAuth(credential) {
+            requireDifferentAccount(credential);
+            return oauth.toAuth(credential);
+          },
+        },
+      },
+    });
+  }
+}
